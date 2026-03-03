@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ChatBI Public API Sample</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💬</text></svg>" />
+
+  <!-- GDVizSDK: 观远数据可视化 SDK（无 npm 包，CDN 引入） -->
+  <script src="https://guandata-libs.oss-cn-hangzhou.aliyuncs.com/js-sdk.1.1.5.js"></script>
+</head>
+<body class="min-h-screen bg-base-200">
+
+  <!-- ========== 遮罩层 + 侧边栏（L2 报告） ========== -->
+  <div class="side-overlay" id="sideOverlay"></div>
+  <div class="right-side-container" id="rightSideContainer">
+    <div class="right-side-header">
+      <div class="header-time" id="sidePanelTime"></div>
+      <div class="header-actions">
+        <button class="close-btn" id="closeSidePanelBtn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+    <div class="right-side-body" id="rightSideBody">
+      <div class="report-wrapper" id="sidePanelReportWrapper">
+        <!-- 报告内容将动态插入 -->
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== 顶部栏 ========== -->
+  <div id="config-bar" class="header">
+    <div class="header-left">
+      <button id="btn-toggle-sidebar" class="sidebar-toggle-btn" title="展开/收起会话列表">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="3" y1="6" x2="21" y2="6"></line>
+          <line x1="3" y1="12" x2="21" y2="12"></line>
+          <line x1="3" y1="18" x2="21" y2="18"></line>
+        </svg>
+      </button>
+      <span class="header-title">ChatBI</span>
+    </div>
+    <div class="header-center">
+      <select id="cfg-theme-select" class="header-theme-select">
+        <option value="" disabled selected>加载主题中...</option>
+      </select>
+    </div>
+    <span class="header-right"></span>
+    <span id="connect-status" style="display:none"></span>
+  </div>
+
+  <!-- ========== 主体区域 ========== -->
+  <div id="main-container" class="flex h-[calc(100vh-52px)]">
+
+    <!-- 侧边栏：会话列表 -->
+    <aside id="sidebar" class="w-64 bg-base-100 border-r border-base-300 flex flex-col overflow-hidden">
+      <div class="p-3 border-b border-base-300 flex items-center justify-between">
+        <span class="font-semibold text-sm">会话列表</span>
+        <button id="btn-new-session" class="btn btn-xs btn-ghost" title="新建会话">
+          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+        </button>
+      </div>
+      <div id="session-list" class="flex-1 overflow-y-auto p-2 space-y-1">
+        <div class="text-xs text-base-content/40 text-center py-8">加载中...</div>
+      </div>
+    </aside>
+
+    <!-- 聊天主区域 -->
+    <main class="flex-1 flex flex-col min-w-0">
+      <!-- 消息流 -->
+      <div id="messages-area" class="flex-1 overflow-y-auto p-4 space-y-4">
+        <div class="text-center text-base-content/40 py-20">
+          <p class="text-lg mb-2">欢迎使用 ChatBI Public API Sample</p>
+          <p class="text-sm">正在连接...</p>
+        </div>
+      </div>
+
+      <!-- 输入区域 -->
+      <div id="input-area" class="input-area">
+        <div class="input-wrapper">
+          <div class="input-inner">
+            <textarea id="message-input" class="input-editor" placeholder="请输入您的问题..." rows="1" disabled></textarea>
+          </div>
+          <div class="input-actions">
+            <!-- L1/L2 模式切换（仅新对话可见） -->
+            <div id="mode-switcher" class="mode-switcher">
+              <button id="btn-mode-l1" class="mode-btn active" disabled>问数</button>
+              <button id="btn-mode-l2" class="mode-btn" disabled>洞察</button>
+            </div>
+            <button id="btn-send" class="send-btn" disabled>
+              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+            </button>
+            <button id="btn-cancel" class="cancel-btn hidden" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <p class="ai-tip">您正在使用AI工具，请注意保护个人隐私及敏感数据，并审慎核实 AI 生成的内容。</p>
+      </div>
+    </main>
+  </div>
+
+  <!-- 主入口脚本 -->
+  <script type="module" src="/src/app.js"></script>
+</body>
+</html>
