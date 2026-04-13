@@ -2,9 +2,9 @@
  * render-l2.js - L2 洞察分析消息渲染
  *
  * 负责：
- *   1. 解析 agent 消息列表，提取工具调用信息
+ *   1. 解析 v4 单轮数据（assistant.status / assistant.process）
  *   2. 分析步骤卡片渲染（知识卡片 + 步骤项）
- *   3. 工具调用渲染（query_data / python_executor / think / plan 等）
+ *   3. 工具步骤渲染（query_data / search_web / search_knowledge / python_executor / think）
  *   4. 最终报告卡片渲染（报告标题卡 + 侧边栏）
  *   5. 报告内容渲染（Markdown + 内嵌 GuanViz 图表）
  */
@@ -60,8 +60,6 @@ const TOOL_NAMES = {
   search_web: '联网搜索',
   search_knowledge: '知识检索',
   think: '深度思考',
-  plan: '分析计划',
-  generate_plan: '生成计划',
   update_plan: '更新计划',
 }
 
@@ -74,90 +72,39 @@ const TOOL_ICON_MAP = {
   search_web: 'web',
   search_knowledge: 'search',
   think: 'idea',
-  plan: 'plan',
-  generate_plan: 'plan',
   update_plan: 'plan',
 }
 
-/** 计划类工具 */
-const PLAN_TOOL_CALLS = ['plan', 'generate_plan', 'update_plan']
+/** 计划类步骤 */
+const PLAN_PROCESS_NAMES = ['update_plan']
 
-/** 支持的工具白名单（不在名单内的工具将被隐藏） */
-const SUPPORTED_TOOLS = new Set([
+/** 支持的步骤白名单（不在名单内的步骤将被隐藏） */
+const SUPPORTED_PROCESS_NAMES = new Set([
   ...Object.keys(TOOL_NAMES),
-  ...PLAN_TOOL_CALLS,
+  ...PLAN_PROCESS_NAMES,
 ])
 
 /**
- * 解析 agent 消息列表，提取工具调用信息
+ * 获取本轮 assistant
  */
-export function parseToolCalls (messages) {
-  const toolCalls = []
-
-  messages.forEach((msg, index) => {
-    if (msg.role === 'assistant' && msg.tool_calls?.length) {
-      msg.tool_calls.forEach(tc => {
-        toolCalls.push({
-          id: tc.id,
-          name: tc.function?.name,
-          arguments: tc.function?.arguments,
-          result: null,
-          success: null,
-          stopped: false,
-          msgIndex: index,
-        })
-      })
-    } else if (msg.role === 'tool' && msg.tool_call_id) {
-      const tc = toolCalls.find(t => t.id === msg.tool_call_id)
-      if (tc) {
-        tc.result = msg.content
-        const content = msg.content
-
-        if (typeof content === 'object') {
-          // content.result.status 判定（stopped / failure）
-          const resultStatus = content?.result?.status
-          if (resultStatus === 'stopped') {
-            tc.success = false
-            tc.stopped = true
-          } else if (resultStatus === 'failure') {
-            tc.success = false
-          } else if (content.results) {
-            // query_data 多结果判定
-            tc.success = content.results.every(r => r.status !== 'failure' && r.status !== 'stopped')
-            tc.stopped = content.results.some(r => r.status === 'stopped')
-          } else {
-            tc.success = content.success !== false
-          }
-        } else {
-          tc.success = true
-        }
-      }
-    }
-  })
-
-  return toolCalls
+function getAssistant (round) {
+  return round?.assistant || null
 }
 
 /**
- * 获取最终结论消息内容
- * 从后往前找第一条 role 为 assistant、有内容且无 tool_calls 的消息
+ * 获取 process 列表
  */
-function getFinalResult (messages) {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i]
-    if (msg.role === 'assistant' && typeof msg.content === 'string' && msg.content.trim() && !msg.tool_calls?.length) {
-      return msg.content
-    }
-  }
-  return null
+function getProcessItems (round) {
+  const assistant = getAssistant(round)
+  return Array.isArray(assistant?.process) ? assistant.process : []
 }
 
 /**
- * 从消息数据中检测是否被停止
- * 检查是否有工具调用返回 stopped 状态
+ * 获取最终结论
  */
-function isStoppedFromMessages (toolCalls) {
-  return toolCalls.some(tc => tc.stopped)
+function getFinalResult (round) {
+  const content = getAssistant(round)?.content
+  return typeof content === 'string' && content.trim() ? content : null
 }
 
 /**
@@ -170,46 +117,44 @@ function getReportTitle (content) {
 }
 
 /**
- * 获取初始的计划内容
+ * 获取步骤执行状态
  */
-function getInitialPlanContent (toolCalls) {
-  // 优先查找 generate_plan
-  for (let i = 0; i < toolCalls.length; i++) {
-    const tc = toolCalls[i]
-    if (tc.name === 'generate_plan' && tc.result?.plan) {
-      return { type: 'list', content: tc.result.plan }
+function getProcessState (processItem) {
+  if (!processItem?.finished_at) {
+    return { completed: false, success: null, stopped: false }
+  }
+
+  const content = processItem.content
+  let stopped = false
+  let failed = false
+
+  if (content && typeof content === 'object') {
+    const status = content?.result?.status || content?.status
+    if (status === 'stopped') {
+      stopped = true
+    } else if (status === 'failure') {
+      failed = true
+    }
+
+    if (Array.isArray(content?.results)) {
+      stopped = stopped || content.results.some(item => item?.status === 'stopped')
+      failed = failed || content.results.some(item => item?.status === 'failure')
     }
   }
-  // 没有 generate_plan 则从第一个 update_plan 获取，并重置为 pending
-  for (let i = 0; i < toolCalls.length; i++) {
-    const tc = toolCalls[i]
-    if (tc.name === 'update_plan' && tc.arguments?.plan) {
-      return {
-        type: 'list',
-        content: tc.arguments.plan.map(item => ({ ...item, status: 'pending' })),
-      }
-    }
-  }
-  return null
+
+  return { completed: true, success: !failed && !stopped, stopped }
 }
 
 /**
  * 获取最新的计划内容
  */
-function getLatestPlanContent (toolCalls, msgHasOver) {
-  for (let i = toolCalls.length - 1; i >= 0; i--) {
-    const tc = toolCalls[i]
-    if (PLAN_TOOL_CALLS.includes(tc.name)) {
-      let planContent = null
-      if (tc.name === 'generate_plan') {
-        planContent = tc.result?.plan
-      } else if (tc.name === 'update_plan') {
-        planContent = tc.arguments?.plan
-      } else if (tc.name === 'plan') {
-        return { type: 'markdown', content: tc.result }
-      }
+function getLatestPlanContent (processItems, isComplete) {
+  for (let i = processItems.length - 1; i >= 0; i--) {
+    const processItem = processItems[i]
+    if (processItem.name === 'update_plan') {
+      const planContent = processItem.arguments?.plan
       if (planContent && Array.isArray(planContent)) {
-        return { type: 'list', content: planContent, msgHasOver }
+        return { type: 'list', content: planContent, isComplete }
       }
     }
   }
@@ -230,7 +175,7 @@ function renderPlanListHtml (planData) {
     const isInProgress = plan.status === 'in_progress'
     const isCompleted = plan.status === 'completed'
 
-    if (isInProgress && !planData.msgHasOver) {
+    if (isInProgress && !planData.isComplete) {
       return `<li>
         <svg class="plan-loading spin icon-loading" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="12" cy="12" r="10" stroke-opacity="0.25"></circle>
@@ -250,24 +195,63 @@ function renderPlanListHtml (planData) {
 }
 
 /**
- * 渲染思考内容 HTML
+ * 渲染 think 步骤内容
  */
-function renderThinkContentHtml (thought) {
-  if (!thought) return ''
-  return `<div class="thinking-item">${renderMarkdown(thought)}</div>`
+function renderThinkContentHtml (processItem) {
+  const thought = typeof processItem?.arguments?.thought === 'string'
+    ? processItem.arguments.thought
+    : ''
+  const content = thought || (typeof processItem?.content === 'string' ? processItem.content : '')
+  if (!content) return ''
+  return `<div class="thinking-item">${renderMarkdown(content)}</div>`
+}
+
+/**
+ * 提取 failure 详情
+ */
+function getAssistantFailureInfo (assistant) {
+  if (assistant?.status !== 'failure') return null
+
+  const rawContent = typeof assistant?.content === 'string' ? assistant.content.trim() : ''
+  if (!rawContent) {
+    return {
+      message: '问题回答失败，请尝试重新提问',
+      detail: '',
+    }
+  }
+
+  try {
+    const parsed = JSON.parse(rawContent)
+    return {
+      message: parsed?.msg || parsed?.message || '问题回答失败，请尝试重新提问',
+      detail: parsed?.detail || '',
+    }
+  } catch {
+    return {
+      message: '问题回答失败，请尝试重新提问',
+      detail: rawContent,
+    }
+  }
 }
 
 /**
  * 计算耗时
  */
-function getTimeSpend (messages) {
-  if (!messages || messages.length < 2) return null
-  const first = messages[0]
-  const last = messages[messages.length - 1]
-  if (!first.created_at || !last.created_at) return null
-  const start = new Date(first.created_at)
-  const end = new Date(last.created_at)
+function getTimeSpend (round) {
+  const assistant = getAssistant(round)
+  const processItems = getProcessItems(round)
+  const startTime = round?.user?.created_at || assistant?.created_at || processItems[0]?.created_at
+  const latestFinishedProcess = [...processItems].reverse().find(item => item?.finished_at)
+  const endTime = assistant?.finished_at
+    || latestFinishedProcess?.finished_at
+    || assistant?.created_at
+
+  if (!startTime || !endTime) return null
+
+  const start = new Date(startTime)
+  const end = new Date(endTime)
   const seconds = Math.floor((end - start) / 1000)
+  if (Number.isNaN(seconds) || seconds < 0) return null
   return `${seconds}秒`
 }
 
@@ -275,13 +259,13 @@ function getTimeSpend (messages) {
  * 渲染 L2 洞察消息
  *
  * @param {HTMLElement} container - 消息容器
- * @param {Array} messages - agent 消息列表
+ * @param {{ user?: object, assistant?: object }} round - 当前轮次
  * @param {object} [options]
  * @param {boolean} [options.isComplete=false] - 是否已完成
  * @param {boolean} [options.stopped=false] - 是否被用户停止
  * @param {string} [options.error] - 错误信息
  */
-export function renderL2Messages (container, messages, options = {}) {
+export function renderL2Messages (container, round = {}, options = {}) {
   const { isComplete = false, stopped = false, error = '' } = options
 
   // 清空之前的 L2 渲染内容
@@ -301,19 +285,22 @@ export function renderL2Messages (container, messages, options = {}) {
   answerDiv.appendChild(answerContent)
   wrapper.appendChild(answerDiv)
 
-  // 解析工具调用
-  const toolCalls = parseToolCalls(messages)
-  const finalContent = getFinalResult(messages)
+  const assistant = getAssistant(round)
+  const processItems = getProcessItems(round)
+  const finalContent = getFinalResult(round)
   const reportTitle = getReportTitle(finalContent)
-  const timeSpend = getTimeSpend(messages)
+  const timeSpend = getTimeSpend(round)
+  const hasStoppedStep = processItems.some(item => getProcessState(item).stopped)
+  const assistantStatus = assistant?.status || ''
 
-  // 从消息数据或 options 中判断是否被停止
-  const isStopped = stopped || (isComplete && isStoppedFromMessages(toolCalls))
+  const isStopped = stopped || assistantStatus === 'stopped' || hasStoppedStep
 
   // 1. 知识卡片（分析过程）
   let knowledgeTitle
   if (error) {
     knowledgeTitle = '洞察分析失败'
+  } else if (isComplete && assistantStatus === 'failure') {
+    knowledgeTitle = `洞察分析失败${timeSpend ? `（用时 ${timeSpend}）` : ''}`
   } else if (isStopped) {
     knowledgeTitle = `已停止分析${timeSpend ? `（用时 ${timeSpend}）` : ''}`
   } else if (isComplete) {
@@ -350,11 +337,9 @@ export function renderL2Messages (container, messages, options = {}) {
   // 2. 渲染分析步骤
 
   // 2a. 计划步骤
-  const hasPlanTool = toolCalls.some(tc => PLAN_TOOL_CALLS.includes(tc.name))
+  const hasPlanTool = processItems.some(item => PLAN_PROCESS_NAMES.includes(item.name))
   if (hasPlanTool) {
-    const planData = isComplete
-      ? getLatestPlanContent(toolCalls, true)
-      : getLatestPlanContent(toolCalls, false)
+    const planData = getLatestPlanContent(processItems, isComplete)
 
     if (planData) {
       const planStep = createStepItem('分析计划', true)
@@ -367,39 +352,41 @@ export function renderL2Messages (container, messages, options = {}) {
   }
 
   // 2b. 工具调用步骤
-  toolCalls.forEach((tc) => {
+  processItems.forEach((processItem) => {
     // 跳过计划类工具（已在上面处理）
-    if (PLAN_TOOL_CALLS.includes(tc.name)) return
+    if (PLAN_PROCESS_NAMES.includes(processItem.name)) return
 
     // 不支持的工具：跳过并打印警告
-    if (!SUPPORTED_TOOLS.has(tc.name)) {
-      console.warn(`[render-l2] 未支持的工具调用，已跳过: ${tc.name}`)
+    if (!SUPPORTED_PROCESS_NAMES.has(processItem.name)) {
+      console.warn(`[render-l2] 未支持的步骤，已跳过: ${processItem.name}`)
       return
     }
 
-    // think 类型：内联渲染思考内容
-    if (tc.name === 'think') {
-      const thinkStep = createStepItem('深度思考', true)
+    // think：内联渲染思考内容
+    if (processItem.name === 'think') {
+      const thinkStep = createStepItem(TOOL_NAMES[processItem.name] || '深度思考', true)
       const thinkContent = document.createElement('div')
-      thinkContent.innerHTML = renderThinkContentHtml(tc.arguments?.thought)
+      thinkContent.innerHTML = renderThinkContentHtml(processItem)
       thinkStep.querySelector('.step-content').appendChild(thinkContent)
-      const thinkDone = tc.result !== null
-      markStepComplete(thinkStep, thinkDone)
+      const state = getProcessState(processItem)
+      if (state.completed) {
+        markStepComplete(thinkStep, state.success !== false, state.stopped)
+      }
       knowledgeBody.appendChild(thinkStep)
       return
     }
 
     // 普通工具调用（query_data、python_executor、generate_report、create_visualization 等统一渲染）
-    const stepTitle = TOOL_NAMES[tc.name] || tc.name
+    const stepTitle = TOOL_NAMES[processItem.name] || processItem.name
     const step = createStepItem(stepTitle, true)
 
     // 添加工具调用详情项
-    const toolItem = createToolCallItem(tc)
+    const toolItem = createToolCallItem(processItem)
     step.querySelector('.step-content').appendChild(toolItem)
 
-    const isDone = tc.result !== null
-    if (isDone) {
-      markStepComplete(step, tc.success !== false, tc.stopped)
+    const state = getProcessState(processItem)
+    if (state.completed) {
+      markStepComplete(step, state.success !== false, state.stopped)
     }
 
     knowledgeBody.appendChild(step)
@@ -412,6 +399,15 @@ export function renderL2Messages (container, messages, options = {}) {
     errDiv.className = 'l2-error-msg'
     errDiv.textContent = `洞察失败: ${error}`
     answerContent.appendChild(errDiv)
+  } else if (isComplete && assistantStatus === 'failure') {
+    const failureInfo = getAssistantFailureInfo(assistant)
+    const failDiv = document.createElement('div')
+    failDiv.className = 'l2-error-msg'
+    failDiv.innerHTML = `
+      <div>${escapeHtml(failureInfo?.message || '问题回答失败，请尝试重新提问')}</div>
+      ${failureInfo?.detail ? `<div class="l2-error-detail">${renderMarkdown(failureInfo.detail)}</div>` : ''}
+    `
+    answerContent.appendChild(failDiv)
   } else if (isStopped && !finalContent) {
     // 被用户停止，无最终内容
     const stoppedDiv = document.createElement('div')
@@ -419,8 +415,7 @@ export function renderL2Messages (container, messages, options = {}) {
     stoppedDiv.textContent = '已停止生成，您可以继续提问'
     answerContent.appendChild(stoppedDiv)
   } else if (isComplete && finalContent) {
-    const lastMsg = messages[messages.length - 1]
-    const createdAt = lastMsg?.created_at || new Date().toISOString()
+    const createdAt = assistant?.finished_at || assistant?.created_at || new Date().toISOString()
 
     if (reportTitle) {
       // 内容以 # 开头，判定为报告 → 显示报告标题卡片，点击打开侧边栏
@@ -446,7 +441,7 @@ export function renderL2Messages (container, messages, options = {}) {
       // 非报告 → 直接渲染内容（Markdown + 图表）
       renderResultContent(answerContent, finalContent)
     }
-  } else if (isComplete && !finalContent && toolCalls.length > 0) {
+  } else if (isComplete && !finalContent && (processItems.length > 0 || assistantStatus === 'failure' || assistant)) {
     // 完成但无最终内容（可能回答失败）
     const failDiv = document.createElement('div')
     failDiv.className = 'l2-error-msg'
@@ -498,19 +493,25 @@ function markStepComplete (stepElement, success = true, isStopped = false) {
 /**
  * 创建工具调用项
  */
-function createToolCallItem (tc) {
-  const toolName = TOOL_NAMES[tc.name] || tc.name
-  const iconName = TOOL_ICON_MAP[tc.name] || 'code'
+function createToolCallItem (processItem) {
+  const toolName = TOOL_NAMES[processItem.name] || processItem.name
+  const iconName = TOOL_ICON_MAP[processItem.name] || 'code'
 
   let content = ''
-  if (tc.name === 'query_data' && tc.arguments?.questions) {
-    content = tc.arguments.questions[0] || ''
-  } else if (tc.name === 'python_executor' && tc.arguments?.code) {
-    content = tc.arguments.code.split('\n')[0] + '...'
-  } else if (tc.name === 'search_web' && tc.arguments?.query) {
-    content = tc.arguments.query
-  } else if (tc.name === 'search_knowledge' && tc.arguments?.query) {
-    content = tc.arguments.query
+  if (processItem.name === 'query_data' && processItem.arguments?.questions) {
+    content = processItem.arguments.questions[0] || ''
+  } else if (processItem.name === 'python_executor' && processItem.arguments?.code) {
+    content = processItem.arguments.code.split('\n')[0] + '...'
+  } else if (processItem.name === 'search_web' && processItem.arguments?.query) {
+    content = processItem.arguments.query
+  } else if (processItem.name === 'search_knowledge' && processItem.arguments?.query) {
+    content = processItem.arguments.query
+  } else if (processItem.name === 'generate_report') {
+    content = '生成最终报告'
+  } else if (processItem.name === 'create_visualization') {
+    content = '生成图表配置'
+  } else if (typeof processItem.content === 'string') {
+    content = processItem.content.slice(0, 60)
   }
 
   const item = document.createElement('div')

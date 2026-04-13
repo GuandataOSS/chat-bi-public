@@ -4,8 +4,8 @@
  * 接口：
  *   POST /public-api/chat/send-message            - 发送消息（is_insight=1）
  *   GET  /public-api/chat/get-session-status       - 获取 L2 session 状态
- *   GET  /public-api/chat/v3/list-agent-message    - 获取 L2 agent 消息列表
- *   GET  /public-api/chat/v3/get-agent-response    - 获取单组 L2 agent 消息详情
+ *   GET  /public-api/chat/v4/list-agent-message    - 获取 L2 会话消息列表（v4）
+ *   GET  /public-api/chat/v4/get-agent-response    - 获取单组回复（v4）
  */
 
 import http from '../http.js'
@@ -45,32 +45,29 @@ export async function getSessionStatus (sessionId) {
 }
 
 /**
- * 获取 L2 agent 消息列表
+ * 获取 L2 会话消息列表（v4）
  * @param {string} sessionId
- * @param {'all'|'last_assistant'} [responseMode='all'] - all: 返回全部消息, last_assistant: 仅返回最后一条 assistant 消息
- * @returns {Promise<Array<{ role: string, content: string, tool_calls?: Array, tool_call_id?: string, created_at: string }>>}
+ * @returns {Promise<Array<{ user?: object, assistant?: object, extra?: object }>>}
  */
-export async function listAgentMessage (sessionId, responseMode) {
+export async function listAgentMessage (sessionId) {
   const { themeId } = getConfig()
-  const params = {
-    theme_id: themeId,
-    session_id: sessionId,
-  }
-  if (responseMode) {
-    params.response_mode = responseMode
-  }
-  const res = await http.get('/public-api/chat/v3/list-agent-message', { params })
-  return res?.messages || []
+  const res = await http.get('/public-api/chat/v4/list-agent-message', {
+    params: {
+      theme_id: themeId,
+      session_id: sessionId,
+    },
+  })
+  return res?.rounds || []
 }
 
 /**
- * 获取单条 L2 agent 消息详情
+ * 获取单条 L2 回复详情（v4）
  * @param {string} messageId
- * @returns {Promise<object>}
+ * @returns {Promise<{ assistant?: object, extra?: object }>}
  */
 export async function getAgentResponse (messageId) {
   const { themeId } = getConfig()
-  return http.get('/public-api/chat/v3/get-agent-response', {
+  return http.get('/public-api/chat/v4/get-agent-response', {
     params: {
       theme_id: themeId,
       message_id: messageId,

@@ -12,15 +12,14 @@
 
 - 本工程代码为 **100% AI 生成**，仅作为 Demo 参考，可能存在缺陷或未覆盖场景。
 - 当前适配版本：
-  - `Data Synapse (chatbi server) 2.10.8`
-  - `Data Mind (chatbi datamind) 2.12.0`
+  - `Data Synapse (chatbi server) 2.11.0`
 
 ## 功能
 
 - **主题管理**：列出可用主题，切换主题
 - **会话管理**：创建、选择、重命名、删除会话
 - **L1 问数（Query）**：自然语言提问 → AI 分析 → 图表可视化 + 数据解读
-- **L2 洞察分析（Insight）**：多步 Agent 分析 → 工具调用（数据查询 / Python 计算 / 网络搜索）→ Markdown 报告 + 内嵌图表
+- **L2 洞察分析（Insight）**：多步 Agent 分析 → `query_data / search_web / search_knowledge / python_executor / think` → Markdown 报告 + 内嵌图表
 - **图表交互**：切换图表类型、表格高度自适应
 - **反馈功能**：点赞 / 点踩 / 收藏
 
@@ -100,7 +99,7 @@ chat-bi-public/
 │   │   ├── theme.js               # 主题相关 API
 │   │   ├── session.js             # 会话管理 API
 │   │   ├── l1-message.js          # L1 消息 API（send/get/list/cancel）
-│   │   ├── l2-message.js          # L2 消息 API（send/status/list-agent/get-agent）
+│   │   ├── l2-message.js          # L2 消息 API（send/status/v4 list-agent/v4 get-agent）
 │   │   └── feedback.js            # 反馈 API（vote/collect）
 │   ├── chat-l1.js                 # L1 聊天核心逻辑（发送 + 轮询状态机）
 │   ├── chat-l2.js                 # L2 洞察核心逻辑（发送 + session 状态轮询）

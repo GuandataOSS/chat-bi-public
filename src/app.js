@@ -14,7 +14,7 @@ import { listTheme, getThemeConfig } from './api/theme.js'
 import { listMessage, explainSql, getMessage } from './api/l1-message.js'
 import { sendAndPollL1 } from './chat-l1.js'
 import { sendAndPollL2 } from './chat-l2.js'
-import { listAgentMessage } from './api/l2-message.js'
+import { listAgentMessage, getAgentResponse } from './api/l2-message.js'
 import { renderL1Message, createL1Renderer, renderUserMessage, renderTimeDivider } from './render-l1.js'
 import { renderL2Messages, closeSidePanel } from './render-l2.js'
 import { initSessionList, refreshSessionList, setActiveSession, getActiveSessionId } from './render-session-list.js'
@@ -27,6 +27,9 @@ let currentMode = 'l1'         // 当前发送模式
 let currentAnswerContainer = null // L1 当前回答容器（取消时用于更新 UI）
 let themeConfig = null         // 当前主题配置
 let l2Enabled = false          // 是否开启 L2
+
+const L2_HISTORY_POLL_INTERVAL = 2000
+const L2_HISTORY_MAX_RETRIES = 10
 
 // ─── 初始化 ────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
@@ -44,6 +47,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // 2. 新建会话
   document.getElementById('btn-new-session')?.addEventListener('click', () => {
+    cancelCurrentPoll()
+    setLoadingState(false)
     setActiveSession(null)
     clearMessages()
     showWelcome()
@@ -103,6 +108,8 @@ async function autoConnect () {
 }
 
 async function onThemeChanged () {
+  cancelCurrentPoll()
+
   const { themeId } = getConfig()
 
   // 加载主题配置（检查 L2 是否启用）
@@ -128,6 +135,7 @@ async function onThemeChanged () {
   // 解锁模式切换并启用输入
   unlockMode()
   setInputEnabled(true)
+  setLoadingState(false)
 
   // 刷新会话列表
   await refreshSessionList()
@@ -139,7 +147,10 @@ async function onThemeChanged () {
 
 // ─── 会话选择 ───────────────────────────────────────────
 async function handleSessionSelect (session) {
+  cancelCurrentPoll()
+
   if (!session) {
+    setLoadingState(false)
     clearMessages()
     showWelcome()
     return
@@ -154,17 +165,18 @@ async function handleSessionSelect (session) {
 
   try {
     if (session.is_insight) {
-      // L2 会话 - 加载历史消息（使用 L2 专用接口 list-agent-message）
-      const agentMessages = await listAgentMessage(session.session_id)
-      if (!agentMessages.length) {
+      // L2 会话 - 加载历史消息（v4 rounds 结构）
+      const rounds = await listAgentMessage(session.session_id)
+      if (!rounds.length) {
+        setLoadingState(false)
         messagesArea.innerHTML = '<div class="text-center text-base-content/40 py-8 text-sm">暂无消息</div>'
         return
       }
 
-      // 按 user 消息分轮，每轮独立渲染
-      const rounds = splitL2Rounds(agentMessages)
+      let waitingRoundContext = null
+
       rounds.forEach(round => {
-        const userMsg = round.find(m => m.role === 'user')
+        const userMsg = round.user
         if (userMsg) {
           if (userMsg.created_at) {
             renderTimeDivider(messagesArea, dayjs(userMsg.created_at).format('YYYY-MM-DD HH:mm'))
@@ -176,11 +188,31 @@ async function handleSessionSelect (session) {
 
         const msgContainer = document.createElement('div')
         messagesArea.appendChild(msgContainer)
-        renderL2Messages(msgContainer, round, { isComplete: true })
+        const isWaiting = round?.assistant?.status === 'waiting'
+        renderL2Messages(msgContainer, round, {
+          isComplete: !isWaiting,
+          stopped: round?.assistant?.status === 'stopped',
+        })
+
+        if (isWaiting && round?.user?.message_id) {
+          waitingRoundContext = {
+            container: msgContainer,
+            round,
+            sessionId: session.session_id,
+          }
+        }
       })
+
+      if (waitingRoundContext) {
+        setLoadingState(true)
+        currentPollHandle = createHistoryL2Poll(waitingRoundContext)
+      } else {
+        setLoadingState(false)
+      }
 
       scrollToBottom()
     } else {
+      setLoadingState(false)
       // L1 会话 - 加载历史消息
       const messages = await listMessage(session.session_id)
       if (!messages.length) {
@@ -202,12 +234,15 @@ async function handleSessionSelect (session) {
       scrollToBottom()
     }
   } catch (err) {
+    setLoadingState(false)
     messagesArea.innerHTML = `<div class="text-center text-error py-4 text-sm">加载失败: ${err.message}</div>`
   }
 }
 
 // ─── 发送消息 ───────────────────────────────────────────
 function handleSend (message, mode) {
+  cancelCurrentPoll()
+
   const messagesArea = document.getElementById('messages-area')
   removeWelcome()
 
@@ -322,7 +357,7 @@ function handleSendL2 (sessionId, message) {
   messagesArea.appendChild(roundContainer)
 
   // 立即显示"正在分析中"
-  renderL2Messages(roundContainer, [], { isComplete: false })
+  renderL2Messages(roundContainer, {}, { isComplete: false })
   scrollToBottom()
 
   currentPollHandle = sendAndPollL2(sessionId, message, {
@@ -335,8 +370,8 @@ function handleSendL2 (sessionId, message) {
         return
       }
 
-      if (data.messages) {
-        renderL2Messages(roundContainer, data.messages, { isComplete: false })
+      if (data.assistant) {
+        renderL2Messages(roundContainer, { assistant: data.assistant }, { isComplete: false })
         scrollToBottom()
       }
     },
@@ -345,13 +380,11 @@ function handleSendL2 (sessionId, message) {
       currentPollHandle = null
       setLoadingState(false)
 
-      if (data.messages) {
-        renderL2Messages(roundContainer, data.messages, {
-          isComplete: true,
-          stopped: !!data.stopped,
-        })
-        scrollToBottom()
-      }
+      renderL2Messages(roundContainer, { assistant: data.assistant }, {
+        isComplete: true,
+        stopped: !!data.stopped || data.assistant?.status === 'stopped',
+      })
+      scrollToBottom()
 
       refreshSessionList()
     },
@@ -362,7 +395,7 @@ function handleSendL2 (sessionId, message) {
 
       const existing = roundContainer.querySelector('.l2-response')
       if (!existing) {
-        renderL2Messages(roundContainer, [], {
+        renderL2Messages(roundContainer, {}, {
           isComplete: true,
           error: err.message,
         })
@@ -413,35 +446,100 @@ function handleCancel () {
 
 // ─── 工具函数 ──────────────────────────────────────────
 
-/**
- * 将 L2 消息列表按 user 消息分割为多轮
- * 每轮从一条 user 消息开始，到下一条 user 消息之前结束
- */
-function splitL2Rounds (messages) {
-  const rounds = []
-  let current = []
-
-  messages.forEach(msg => {
-    if (msg.role === 'user' && current.length > 0) {
-      rounds.push(current)
-      current = []
-    }
-    current.push(msg)
-  })
-
-  if (current.length > 0) {
-    rounds.push(current)
+function cancelCurrentPoll () {
+  if (currentPollHandle?.cancel) {
+    currentPollHandle.cancel()
   }
-
-  return rounds
+  currentPollHandle = null
+  currentAnswerContainer = null
 }
 
-/**
- * 从完整消息列表中提取最后一轮（当前轮）的消息
- */
-function getLastRound (messages) {
-  const rounds = splitL2Rounds(messages)
-  return rounds.length > 0 ? rounds[rounds.length - 1] : messages
+function createHistoryL2Poll ({ container, round }) {
+  let cancelled = false
+  let stopping = false
+  let timer = null
+  let failureCount = 0
+  const messageId = round?.user?.message_id
+
+  const clearTimer = () => {
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+
+  const finish = () => {
+    clearTimer()
+    if (currentPollHandle === handle) {
+      currentPollHandle = null
+      setLoadingState(false)
+    }
+  }
+
+  const poll = async () => {
+    if (cancelled || !messageId) return
+
+    try {
+      const detail = await getAgentResponse(messageId)
+      if (cancelled) return
+
+      failureCount = 0
+      const nextRound = {
+        ...round,
+        assistant: detail?.assistant || round?.assistant || null,
+      }
+      round = nextRound
+
+      const assistantStatus = nextRound?.assistant?.status
+      const isWaiting = assistantStatus === 'waiting'
+      renderL2Messages(container, nextRound, {
+        isComplete: !isWaiting,
+        stopped: stopping || assistantStatus === 'stopped',
+      })
+      scrollToBottom()
+
+      if (isWaiting) {
+        timer = setTimeout(poll, L2_HISTORY_POLL_INTERVAL)
+      } else {
+        finish()
+        refreshSessionList()
+      }
+    } catch (err) {
+      if (cancelled) return
+
+      failureCount += 1
+      if (failureCount >= L2_HISTORY_MAX_RETRIES) {
+        renderL2Messages(container, round, {
+          isComplete: true,
+          error: err.message || '拉取洞察结果失败',
+        })
+        scrollToBottom()
+        finish()
+        return
+      }
+
+      timer = setTimeout(poll, 1000)
+    }
+  }
+
+  const handle = {
+    cancel () {
+      cancelled = true
+      clearTimer()
+    },
+    async stop () {
+      if (!messageId || stopping) return
+      stopping = true
+      try {
+        await cancelMessage(messageId)
+      } catch (err) {
+        console.error('[app] 取消历史洞察消息失败:', err)
+      }
+    },
+  }
+
+  timer = setTimeout(poll, L2_HISTORY_POLL_INTERVAL)
+  return handle
 }
 
 function clearMessages () {

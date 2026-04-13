@@ -1,14 +1,14 @@
 /**
  * chat-l2.js - L2 洞察分析聊天核心逻辑
  *
- * 编排「发送消息 → 轮询 session 状态 → 增量拉取 agent 消息」的流程。
+ * 编排「发送消息 → 轮询 session 状态 → 增量拉取单组回复（v4）」的流程。
  *
  * 流程：
  *   sendMessage(is_insight=1) → message_id, session_id
  *     ↓  轮询（2s 间隔）
  *   getSessionStatus(session_id)
- *     ├─ RESPONDING → getAgentResponse(message_id) 渲染中间过程，回调 onProgress
- *     ├─ IDLE       → 完成，拉取最终消息详情，回调 onComplete
+ *     ├─ RESPONDING → getAgentResponse(message_id) 拉取 assistant.process，回调 onProgress
+ *     ├─ IDLE       → 完成，拉取最终 assistant，回调 onComplete
  *     └─ 其他       → 继续轮询
  *
  * 停止流程：
@@ -30,8 +30,8 @@ const MAX_POLL_ATTEMPTS = 300
  * @param {string|null} sessionId - 会话 ID，null 则新建会话
  * @param {string} question - 用户问题
  * @param {object} callbacks
- * @param {(data: { messages?: Array, session_id?: string, _stage?: string }) => void} callbacks.onProgress
- * @param {(data: { messages: Array, stopped?: boolean }) => void} callbacks.onComplete
+ * @param {(data: { assistant?: object, session_id?: string, _stage?: string }) => void} callbacks.onProgress
+ * @param {(data: { assistant?: object, stopped?: boolean }) => void} callbacks.onComplete
  * @param {(err: Error) => void} callbacks.onError
  * @returns {{ cancel: () => void, stop: () => void }}
  */
@@ -53,7 +53,7 @@ export function sendAndPollL2 (sessionId, question, { onProgress, onComplete, on
 
       // 2. 轮询 session 状态
       let attempts = 0
-      let lastMessageCount = 0
+      let lastAssistantSnapshot = ''
 
       const poll = async () => {
         if (cancelled) return
@@ -70,14 +70,15 @@ export function sendAndPollL2 (sessionId, question, { onProgress, onComplete, on
           const status = statusRes?.status || statusRes
 
           if (status === 'RESPONDING') {
-            // 正在回答中，拉取当前消息列表展示中间过程
+            // 正在回答中，拉取当前单组回复展示中间过程
             try {
               const response = await getAgentResponse(currentMessageId)
-              const messages = response.messages
+              const assistant = response?.assistant
               if (cancelled) return
-              if (messages.length > lastMessageCount) {
-                lastMessageCount = messages.length
-                onProgress?.({ messages, session_id: currentSessionId, _stage: 'responding' })
+              const snapshot = JSON.stringify(assistant || {})
+              if (snapshot !== lastAssistantSnapshot) {
+                lastAssistantSnapshot = snapshot
+                onProgress?.({ assistant, session_id: currentSessionId, _stage: 'responding' })
               }
             } catch {
               // 拉取中间消息失败不影响轮询
@@ -87,11 +88,14 @@ export function sendAndPollL2 (sessionId, question, { onProgress, onComplete, on
           }
 
           if (status === 'IDLE') {
-            // 回答完成（或停止后变为 IDLE），拉取最终消息列表
+            // 回答完成（或停止后变为 IDLE），拉取最终单组回复
             try {
               const response = await getAgentResponse(currentMessageId)
-              const messages = response.messages
-              onComplete?.({ messages, session_id: currentSessionId, stopped: stopping })
+              onComplete?.({
+                assistant: response?.assistant,
+                session_id: currentSessionId,
+                stopped: stopping,
+              })
             } catch (err) {
               onError?.(err)
             }

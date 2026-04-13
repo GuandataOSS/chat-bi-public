@@ -22,7 +22,7 @@ ChatBI 提供了一套 Public API，允许客户在自己的前端中集成 Chat
 | 会话列表 | `src/api/session.js`, `src/render-session-list.js` | [`GET /public-api/chat/list-session`](https://api.guandata.com/apidoc/docs-site/6000016/3475712e0) |
 | 会话管理（重命名/删除） | `src/api/session.js`, `src/render-session-list.js` | [`POST /public-api/chat/rename-session`](https://api.guandata.com/apidoc/docs-site/6000016/3475717e0), [`POST /public-api/chat/delete-session`](https://api.guandata.com/apidoc/docs-site/6000016/3475716e0) |
 | L1 问数 | `src/api/l1-message.js`, `src/chat-l1.js`, `src/render-l1.js` | [`POST /public-api/chat/send-message`](https://api.guandata.com/apidoc/docs-site/6000016/3475710e0) → 轮询 [`GET /public-api/chat/get-message`](https://api.guandata.com/apidoc/docs-site/6000016/3475771e0)（详见 L1 流程） |
-| L2 洞察分析 | `src/api/l2-message.js`, `src/chat-l2.js`, `src/render-l2.js` | [`POST /public-api/chat/send-message`](https://api.guandata.com/apidoc/docs-site/6000016/3475710e0) → 轮询 [`GET /public-api/chat/get-session-status`](https://api.guandata.com/apidoc/docs-site/6000016/3475720e0) + [`GET /public-api/chat/v3/get-agent-response`](https://api.guandata.com/apidoc/docs-site/6000016/3475556e0)（详见 L2 流程） |
+| L2 洞察分析 | `src/api/l2-message.js`, `src/chat-l2.js`, `src/render-l2.js` | [`POST /public-api/chat/send-message`](https://api.guandata.com/apidoc/docs-site/6000016/3475710e0) → 轮询 [`GET /public-api/chat/get-session-status`](https://api.guandata.com/apidoc/docs-site/6000016/3475720e0) + [`GET /public-api/chat/v4/get-agent-response`](https://api.guandata.com/apidoc/docs-site/6000016/3476173e0)（详见 L2 流程） |
 | 取消问答 | `src/api/l1-message.js`, `src/chat-l2.js` | [`POST /public-api/chat/cancel-message`](https://api.guandata.com/apidoc/docs-site/6000016/3475722e0)（L1 直接取消，L2 取消后继续轮询等 IDLE） |
 | 空行查询解释 | `src/api/l1-message.js`, `src/app.js`, `src/render-l1.js` | [`POST /public-api/chat/explain-sql`](https://api.guandata.com/apidoc/docs-site/6000016/3475725e0)（查询结果为空时获取 SQL 解释） |
 | L1 图表渲染 | `src/viz-chart.js`, `src/render-l1.js` | `GDVizSDK.setMessage()`（本地渲染，无接口调用） |
@@ -157,8 +157,8 @@ server: {
 |---|---|
 | [`POST /public-api/chat/send-message`](https://api.guandata.com/apidoc/docs-site/6000016/3475710e0) | 同 L1，但 `is_insight` 设为 `1` |
 | [`GET /public-api/chat/get-session-status`](https://api.guandata.com/apidoc/docs-site/6000016/3475720e0) | 获取 L2 session 当前状态。状态值：`RESPONDING`（回答中）、`IDLE`（完成） |
-| [`GET /public-api/chat/v3/list-agent-message`](https://api.guandata.com/apidoc/docs-site/6000016/3475715e0) | 获取 L2 agent 消息列表（包含工具调用过程和最终报告） |
-| [`GET /public-api/chat/v3/get-agent-response`](https://api.guandata.com/apidoc/docs-site/6000016/3475556e0) | 获取单组 agent 消息详情 |
+| [`GET /public-api/chat/v4/list-agent-message`](https://api.guandata.com/apidoc/docs-site/6000016/3476174e0) | 获取 L2 会话消息列表，按 `rounds` 返回用户问题与对应 assistant 结果 |
+| [`GET /public-api/chat/v4/get-agent-response`](https://api.guandata.com/apidoc/docs-site/6000016/3476173e0) | 获取单组回复详情，返回 `assistant.status`、`assistant.content` 与 `assistant.process` |
 
 ---
 
@@ -265,42 +265,47 @@ flowchart LR
 
     FE -->|"轮询 GET get-session-status (2s)"| BE
     BE -->|"status: RESPONDING"| FE
-    BE --> AGENT["Agent 执行工具调用<br>query_data / python_executor / search_web"]
+    BE --> AGENT["Agent 执行步骤<br>assistant.process[]"]
 
-    FE -->|"拉取 GET get-agent-message"| BE
-    BE -->|"返回 tool_calls / tool_results 等"| FE
+    FE -->|"拉取 GET v4/get-agent-response"| BE
+    BE -->|"返回 assistant.status / assistant.process"| FE
     FE --> MID_RENDER["渲染分析过程"]
 
     FE -->|"轮询 GET get-session-status (2s)"| BE
     BE -->|"status: IDLE"| FE
     BE --> REPORT["生成报告"]
 
-    FE -->|"拉取 GET get-agent-message"| BE
-    BE -->|"返回最终 assistant 报告消息"| FE
+    FE -->|"拉取 GET v4/get-agent-response"| BE
+    BE -->|"返回最终 assistant.content"| FE
     FE --> FINAL_RENDER["split + marked + GuanViz / ECharts 渲染结果"]
 ```
 
-**L2 Agent 消息角色：**
+**L2 单轮数据结构：**
 
-| role | 说明 |
+| 字段 | 说明 |
 |---|---|
-| `user` | 用户消息 |
-| `assistant` | AI 助手消息（可能包含 `tool_calls` 或最终报告 `content`） |
-| `tool` | 工具执行结果（`tool_call_id` 关联到 assistant 的 tool_calls） |
+| `user` | 用户问题及时间信息 |
+| `assistant.status` | 当前轮状态：`waiting` / `success` / `failure` / `stopped` |
+| `assistant.content` | 最终回答或报告正文 |
+| `assistant.process[]` | 中间分析步骤，包含 `name / arguments / content / created_at / finished_at` |
 
 **L2 多轮消息处理：**
 
-`list-agent-message` 接口返回整个会话的所有消息（包含多轮对话），需要按 `role=user` 的消息分割为独立轮次。
+`list-agent-message` v4 接口直接返回 `rounds` 数组，每一项就是一轮消息，无需再按 `role=user` 手动分轮。
 
 ```
-全量消息列表:
-  [user₁, assistant₁, tool₁, user₂, assistant₂, tool₂, assistant₂, ...]
-                  ↓
-  轮次 1: [user₁, assistant₁, tool₁]
-  轮次 2: [user₂, assistant₂, tool₂, assistant₂, ...]
+rounds:
+  [
+    { user: {...}, assistant: {...} },
+    { user: {...}, assistant: {...} }
+  ]
 ```
 
-**工具类型：**
+**历史 waiting round 处理：**
+
+如果从会话列表切入某个仍在生成中的 L2 会话，前端不能把该轮直接视为已完成。应保留 `assistant.status === "waiting"` 的进行中状态，并继续轮询 `v4/get-agent-response`，直到状态离开 `waiting`。
+
+**过程节点展示规则：**
 
 | 工具名称 | 说明 |
 |---|---|
@@ -308,23 +313,22 @@ flowchart LR
 | `python_executor` | 执行 Python 代码进行数据计算 |
 | `search_web` | 搜索网络信息 |
 | `search_knowledge` | 搜索知识库 |
+| `think` | 思考过程，正文取 `arguments.thought` |
+| `update_plan` | 更新分析计划，计划内容取 `arguments.plan` |
 | `create_visualization` | 生成可视化图表 |
 | `generate_report` | 生成最终报告 |
-| `think` | 深度思考 |
-| `plan` / `generate_plan` / `update_plan` | 制定/更新分析计划 |
-
-> 不在白名单内的工具会被隐藏，并在控制台输出 `console.warn`。
 
 **最终结论判定：**
 
-最后一条 `role=assistant`、有内容且无 `tool_calls` 的消息被视为最终结论。如果其内容以 `# `（Markdown H1）开头，则判定为报告，显示可点击的报告卡片并支持侧边栏查看；否则直接渲染内容（可能包含 `GuanViz.json` 或 `ECharts.js` 图表）。
+`assistant.content` 有值时即视为最终结论。如果其内容以 `# `（Markdown H1）开头，则判定为报告，显示可点击的报告卡片并支持侧边栏查看；否则直接渲染内容（可能包含 `GuanViz.json` 或 `ECharts.js` 图表）。
 
 **停止/失败状态：**
 
 | 状态 | 判定方式 | 展示 |
 |---|---|---|
-| 用户停止 | 工具调用结果 `content.result.status === "stopped"` | 知识卡片标题"已停止分析"，步骤图标灰色停止，提示"已停止生成" |
-| 回答失败 | 完成但无最终结论内容 | 提示"问题回答失败，请尝试重新提问" |
+| 用户停止 | `assistant.status === "stopped"` 或某个 `process.content` 标记 `stopped` | 知识卡片标题"已停止分析"，步骤图标灰色停止，提示"已停止生成" |
+| 回答失败 | `assistant.status === "failure"` | 优先解析 `assistant.content` 中的 JSON `msg/detail`，否则回退到通用失败提示 |
+| 兜底失败 | 完成但无最终结论内容，且无可展示结果 | 提示"问题回答失败，请尝试重新提问" |
 | 轮询超时 | 超过最大轮询次数 | 错误提示 |
 
 **L2 停止流程：**
@@ -338,10 +342,10 @@ POST cancel-message(message_id)
     ↓
 后端状态变为 IDLE
     ↓
-GET get-agent-message（获取最终消息）
+GET v4/get-agent-response（获取最终 assistant）
     ↓
 渲染结果（带 stopped 标记）
-  ├─ 工具调用 result.status === "stopped" → 灰色停止图标
+  ├─ assistant.status === "stopped" 或步骤结果标记 stopped → 灰色停止图标
   ├─ 有最终内容 → 正常渲染
   └─ 无最终内容 → 显示"已停止生成"
 ```
@@ -406,28 +410,49 @@ interface IMessage {
 }
 ```
 
-### 6.2 L2 Agent 消息结构
+### 6.2 L2 单轮消息结构
 
 ```typescript
-interface IAgentMessage {
-  role: 'user' | 'assistant' | 'tool'
+interface IAgentProcess {
+  name:
+    | 'query_data'
+    | 'search_web'
+    | 'search_knowledge'
+    | 'python_executor'
+    | 'think'
+    | 'create_visualization'
+    | 'generate_report'
+    | 'plan'
+    | 'generate_plan'
+    | 'update_plan'
   content: string | object | null
-  // content 为 object 时：
-  //   tool 角色可能返回 { result: { status: 'stopped'|'failure', message: string } }
-  //   或 { results: [{ status: 'success'|'failure'|'stopped', ... }] }
-  tool_calls?: Array<{
-    id: string
-    function: {
-      name: string                    // 工具名称
-      arguments: object               // 工具参数
-    }
-  }>
-  tool_call_id?: string              // tool 角色的消息，关联 tool_calls.id
-  feedback?: {
-    is_collected: boolean
-    vote: { vote_type: 'up' | 'down' | null }
-  }
+  extra: object | array | null
+  arguments: object | null
   created_at: string
+  finished_at: string | null
+}
+
+interface IAgentRoundV4 {
+  user?: {
+    message_id: string
+    content: string
+    created_at: string
+    finished_at: string
+  }
+  assistant?: {
+    message_id: string
+    status: 'waiting' | 'success' | 'failure' | 'stopped'
+    content: string | null
+    process: IAgentProcess[]
+    extra: object | null
+    feedback: {
+      is_collected: boolean
+      vote: { vote_type: 'up' | 'down' | null }
+    } | null
+    created_at: string
+    finished_at: string | null
+    is_synthetic: boolean
+  }
 }
 ```
 
